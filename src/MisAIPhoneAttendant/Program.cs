@@ -50,18 +50,16 @@ app.MapPost("/twilio/handoff", async (HttpRequest request, IConfiguration config
     var form = await request.ReadFormAsync();
     var handoffData = form["HandoffData"].ToString();
     var transferNumber = config["TRANSFER_NUMBER"] ?? "+16093674818";
-    var shouldTransfer = handoffData.Contains("live-agent-handoff", StringComparison.OrdinalIgnoreCase);
+    var response = ClosingMenu.Handoff(handoffData, transferNumber);
+    return Results.Text(response.ToString(SaveOptions.DisableFormatting), "application/xml");
+});
 
-    var response = shouldTransfer
-        ? new XElement("Response",
-            new XElement("Say", "Please hold while I connect you."),
-            new XElement("Dial",
-                new XAttribute("answerOnBridge", "true"),
-                transferNumber))
-        : new XElement("Response",
-            new XElement("Say", "Thank you for calling Micro Integration Services. We appreciate your interest and look forward to helping you. Have a wonderful day!"),
-            new XElement("Hangup"));
-
+app.MapPost("/twilio/closing-choice", async (HttpRequest request, IConfiguration config) =>
+{
+    var form = await request.ReadFormAsync();
+    var response = ClosingMenu.Choose(
+        form["Digits"].ToString(), form["SpeechResult"].ToString(),
+        config["TRANSFER_NUMBER"] ?? "+16093674818");
     return Results.Text(response.ToString(SaveOptions.DisableFormatting), "application/xml");
 });
 
@@ -114,7 +112,8 @@ app.Map("/twilio/conversation", async (
             else if (previous?.EndsWith(ClosingRules.OfferText, StringComparison.Ordinal) != true)
             {
                 session.Messages.Add(new ConversationMessage("assistant", ClosingRules.OfferText));
-                await SendTextAsync(socket, ClosingRules.OfferText, true, context.RequestAborted);
+                await SendClosingMenuAsync(socket, context.RequestAborted);
+                break;
             }
             else
             {
@@ -169,6 +168,13 @@ app.Map("/twilio/conversation", async (
                 break;
             }
 
+            if (answer.OfferClosing)
+            {
+                // End only the AI session; Twilio keeps the phone call open for the choice.
+                await SendClosingMenuAsync(socket, context.RequestAborted);
+                break;
+            }
+
             await SendTextAsync(socket, answer.Text, true, context.RequestAborted);
 
             if (answer.TransferToHuman)
@@ -182,7 +188,8 @@ app.Map("/twilio/conversation", async (
         {
             logger.LogError(ex, "Unable to produce AI response for call {CallSid}", session.CallSid);
             session.Messages.Add(new ConversationMessage("assistant", ClosingRules.OfferText));
-            await SendTextAsync(socket, ClosingRules.OfferText, true, context.RequestAborted);
+            await SendClosingMenuAsync(socket, context.RequestAborted);
+            break;
         }
     }
 
@@ -283,6 +290,53 @@ static Task SendEndAsync(WebSocket socket, bool transfer, CancellationToken canc
         WebSocketMessageType.Text,
         true,
         cancellationToken);
+}
+
+static Task SendClosingMenuAsync(WebSocket socket, CancellationToken cancellationToken)
+{
+    var handoff = JsonSerializer.Serialize(new { reasonCode = "closing-choice" });
+    var json = JsonSerializer.Serialize(new { type = "end", handoffData = handoff });
+    return socket.SendAsync(Encoding.UTF8.GetBytes(json), WebSocketMessageType.Text, true, cancellationToken);
+}
+
+public static class ClosingMenu
+{
+    public static XElement Handoff(string data, string number)
+    {
+        if (data.Contains("live-agent-handoff", StringComparison.OrdinalIgnoreCase)) return Transfer(number);
+        if (data.Contains("caller-confirmed-goodbye", StringComparison.OrdinalIgnoreCase)) return Farewell();
+        return Menu();
+    }
+
+    public static XElement Menu() => new("Response",
+        new XElement("Gather",
+            new XAttribute("input", "dtmf speech"),
+            new XAttribute("numDigits", "1"),
+            new XAttribute("timeout", "10"),
+            new XAttribute("speechTimeout", "auto"),
+            new XAttribute("action", "/twilio/closing-choice"),
+            new XAttribute("method", "POST"),
+            new XElement("Say", "Thank you for providing your information. To speak with a live MIS representative, press 1 or say transfer. To end this call, press 2 or say hang up.")),
+        new XElement("Say", "Thank you for calling Micro Integration Services. Have a wonderful day!"),
+        new XElement("Hangup"));
+
+    public static XElement Choose(string digits, string speech, string number)
+    {
+        var choice = speech.Trim().TrimEnd('.', '!', '?').ToLowerInvariant();
+        if (digits == "2" || choice is "hang up" or "hangup" or "end call" or "end the call" ||
+            ClosingRules.IsNegative(choice)) return Farewell();
+        if (digits == "1" || choice is "transfer" or "one" or "1" ||
+            ClosingRules.IsAcceptance(choice)) return Transfer(number);
+        return Menu();
+    }
+
+    private static XElement Transfer(string number) => new("Response",
+        new XElement("Say", "Please hold while I connect you."),
+        new XElement("Dial", new XAttribute("answerOnBridge", "true"), number));
+
+    private static XElement Farewell() => new("Response",
+        new XElement("Say", "Thank you for calling Micro Integration Services. We appreciate your interest and look forward to helping you. Have a wonderful day!"),
+        new XElement("Hangup"));
 }
 
 public sealed class OpenAiConversationService(HttpClient httpClient, IConfiguration config)
