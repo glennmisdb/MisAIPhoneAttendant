@@ -30,3 +30,20 @@ var transfer = await service.RespondAsync([new("assistant", confirmed.Text), new
 if (!transfer.TransferToHuman) throw new Exception("Transfer after number confirmation failed");
 var declined = await service.RespondAsync([new("assistant", confirmed.Text), new("caller", "No thank you")], CancellationToken.None);
 if (!declined.EndCall) throw new Exception("Farewell after number confirmation failed");
+
+// The AI session ending must not disconnect the telephone call before the menu.
+const string transferNumber = "+15555550123";
+var menu = ClosingMenu.Handoff("{\"reasonCode\":\"closing-choice\"}", transferNumber);
+if (menu.Element("Gather")?.Attribute("input")?.Value != "dtmf speech")
+    throw new Exception("Closing menu missing speech/keypad input");
+if (ClosingMenu.Handoff("", transferNumber).Element("Gather") is null)
+    throw new Exception("Unexpected relay disconnect did not offer a choice");
+foreach (var choice in new[] { ("1", ""), ("", "transfer"), ("", "Yes") })
+    if (ClosingMenu.Choose(choice.Item1, choice.Item2, transferNumber).Element("Dial")?.Value != transferNumber)
+        throw new Exception("Closing menu transfer failed");
+foreach (var choice in new[] { ("2", ""), ("", "hang up"), ("", "No thank you") })
+    if (ClosingMenu.Choose(choice.Item1, choice.Item2, transferNumber).Element("Hangup") is null)
+        throw new Exception("Closing menu hangup failed");
+if (ClosingMenu.Choose("9", "", transferNumber).Element("Gather") is null)
+    throw new Exception("Invalid choice did not repeat menu");
+Console.WriteLine("Twilio closing menu tests passed.");

@@ -86,7 +86,7 @@ The attendant reads back a recognized US-style 10-digit callback number (or 11 d
 
 ## Closing conversation
 
-When the caller indicates they are finished, the attendant asks whether they would like to speak with an MIS representative. A yes transfers the caller; a no plays the final farewell and disconnects. A new question continues the conversation. The same logic is available in the browser simulator.
+When the caller indicates they are finished, the attendant asks whether they would like to speak with an MIS representative. On a real call, Twilio ends the AI session without disconnecting the caller, then offers a speech or keypad menu: press 1 or say transfer to reach the configured representative; press 2 or say hang up to disconnect. Invalid choices repeat the menu, and no input ends the call politely. The same menu is offered if the AI session ends unexpectedly. The browser simulator retains the conversational yes/no flow.
 
 ## Endpoints
 
@@ -95,6 +95,7 @@ When the caller indicates they are finished, the attendant asks whether they wou
 | `POST` | `/twilio/incoming-call` | Returns ConversationRelay TwiML |
 | `GET` WebSocket | `/twilio/conversation` | Exchanges caller prompts and AI responses |
 | `POST` | `/twilio/handoff` | Transfers or closes the call |
+| `POST` | `/twilio/closing-choice` | Handles the final speech/keypad choice |
 | `GET` | `/api/leads` | Displays pilot in-memory lead summaries |
 | `GET` | `/test` | Browser conversation simulator |
 | `POST` | `/test/conversation` | Simulator AI endpoint |
